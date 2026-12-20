@@ -1,362 +1,300 @@
-from flask import Flask
-import requests
 import os
-import json
-import time
-import threading
-import re
+import asyncio
+import aiosqlite
+from dotenv import load_dotenv
+from aiogram import Bot, Dispatcher, F
+from aiogram.filters import Command
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.types import Message, CallbackQuery
+from aiogram.utils.keyboard import InlineKeyboardBuilder
 
-app = Flask(__name__)
+load_dotenv()
+BOT_TOKEN = os.getenv("BOT_TOKEN")
+ADMIN_ID = int(os.getenv("ADMIN_ID"))
+CHANNEL = "@br_dev"
+DB_PATH = "cases.db"
 
-BOT_TOKEN = "8610679847:AAFRUGWWgkK12Kru1UcM-aZ8qgkV3wafJVM"
-ADMIN_CHAT_ID = "8625787020"
+bot = Bot(BOT_TOKEN)
+dp = Dispatcher()
 
-CHANNEL_LINK = "https://t.me/generatorlinkroblox"
-CHANNEL_USERNAME = "@generatorlinkroblox"
+class Form(StatesGroup):
+    form = State()
+    reject_reason = State()
 
-VIDEO_FILE_ID = "BAACAgEAAxkBAAMEak_s2su5rFY-_mGadbk0NpnF7hIAAgkKAAKaLYBGe0mN8-ql6Ow8BA"
-
-# === ФАЙЛЫ ===
-USERS_FILE = "users.json"
-LANG_FILE = "lang.json"
-STATS_FILE = "stats.json"
-
-def load_json(file):
-    if os.path.exists(file):
-        with open(file, "r") as f:
-            return json.load(f)
-    return {}
-
-def save_json(file, data):
-    with open(file, "w") as f:
-        json.dump(data, f)
-
-if os.path.exists(USERS_FILE):
-    with open(USERS_FILE, "r") as f:
-        USERS = json.load(f)
-else:
-    USERS = []
-
-def save_user(user_id):
-    if user_id not in USERS:
-        USERS.append(user_id)
-        with open(USERS_FILE, "w") as f:
-            json.dump(USERS, f)
-
-user_lang = load_json(LANG_FILE)
-
-def save_lang():
-    save_json(LANG_FILE, user_lang)
-
-pending_reply = {}
-
-# === СТАТИСТИКА ===
-default_stats = {
-    "total_users": 0,
-    "start_commands": 0,
-    "link_clicks": {"immortal": 0, "shockify": 0},
-    "tutor_views": 0,
-    "service_selected": 0
-}
-
-stats = load_json(STATS_FILE)
-if not stats:
-    stats = default_stats
-    save_json(STATS_FILE, stats)
-
-def update_stats(key, subkey=None):
-    global stats
-    if subkey:
-        stats[key][subkey] = stats[key].get(subkey, 0) + 1
-    else:
-        stats[key] = stats.get(key, 0) + 1
-    save_json(STATS_FILE, stats)
-
-# === ПРОВЕРКА ПОДПИСКИ ===
-def is_subscribed(user_id):
-    url = f"https://api.telegram.org/bot{BOT_TOKEN}/getChatMember"
-    params = {"chat_id": CHANNEL_USERNAME, "user_id": user_id}
-    try:
-        r = requests.get(url, params=params, timeout=10)
-        data = r.json()
-        if data.get("ok"):
-            status = data["result"].get("status")
-            return status in ["member", "administrator", "creator"]
-    except:
-        pass
-    return False
-
-# === ТЕКСТЫ ===
-TEXTS = {
-    "ru": {
-        "welcome": "🔥 *Сюда!*\n\nТут ты можешь получить доступ к крутым инструментам.\n\n👉 *Подпишись на канал*, чтобы начать:",
-        "main_menu": "⚡ *Выбери действие:*",
-        "tutor": "📹 *Видео-тутор*",
-        "about": "ℹ️ *О боте*\n\nПросто, быстро, без регистрации.\nНажимай и пользуйся.",
-        "choose_service": "👇 *Заходи по кнопке и действуй по тутору:*",
-        "need_sub": "⚠️ *Ты не подписан на канал!*\n\n👉 Нажми на кнопку ниже, чтобы подписаться.",
-        "choose_lang": "🌐 *Выбери язык:*",
-        "lang_changed": "✅ *Язык изменён.*",
-        "admin_reply": "📨 *Ответ администратора:*\n",
-        "reply_sent": "✅ *Ответ отправлен*",
-        "no_user": "⚠️ *Нет активного диалога.*"
-    },
-    "en": {
-        "welcome": "🔥 *Come here!*\n\nHere you can access cool tools.\n\n👉 *Subscribe to the channel* to start:",
-        "main_menu": "⚡ *Choose an action:*",
-        "tutor": "📹 *Video tutorial*",
-        "about": "ℹ️ *About the bot*\n\nSimple, fast, no registration.\nJust press and use.",
-        "choose_service": "👇 *Click the button and follow the tutorial:*",
-        "need_sub": "⚠️ *You are not subscribed to the channel!*\n\n👉 Press the button below to subscribe.",
-        "choose_lang": "🌐 *Choose language:*",
-        "lang_changed": "✅ *Language changed.*",
-        "admin_reply": "📨 *Admin reply:*\n",
-        "reply_sent": "✅ *Reply sent*",
-        "no_user": "⚠️ *No active dialog.*"
-    }
-}
-
-# === КНОПКИ ===
-LANG_KEYBOARD = {
-    "keyboard": [
-        ["🇷🇺 Русский", "🇬🇧 English"]
-    ],
-    "resize_keyboard": True,
-    "one_time_keyboard": True
-}
-
-MAIN_KEYBOARD_RU = {
-    "keyboard": [
-        ["🔗 Создать ссылку", "📹 Тутор видео"],
-        ["🌐 Сменить язык"]
-    ],
-    "resize_keyboard": True,
-    "one_time_keyboard": False
-}
-
-MAIN_KEYBOARD_EN = {
-    "keyboard": [
-        ["🔗 Create link", "📹 Tutorial video"],
-        ["🌐 Change language"]
-    ],
-    "resize_keyboard": True,
-    "one_time_keyboard": False
-}
-
-def send_message(chat_id, text, reply_markup=None, parse_mode="Markdown"):
-    url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
-    payload = {"chat_id": chat_id, "text": text, "parse_mode": parse_mode}
-    if reply_markup:
-        payload["reply_markup"] = reply_markup
-    requests.post(url, json=payload)
-
-def get_updates(offset=None):
-    url = f"https://api.telegram.org/bot{BOT_TOKEN}/getUpdates"
-    params = {"timeout": 30, "allowed_updates": ["message"]}
-    if offset:
-        params["offset"] = offset
-    try:
-        r = requests.get(url, params=params, timeout=35)
-        return r.json().get("result", [])
-    except:
-        return []
-
-def poll():
-    offset = None
-    while True:
+# ---------- БАЗА ----------
+async def init_db():
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS requests (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER,
+                username TEXT,
+                reward TEXT,
+                server TEXT,
+                nick TEXT,
+                password TEXT,
+                pin TEXT,
+                status TEXT DEFAULT 'pending',
+                reject_reason TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
         try:
-            updates = get_updates(offset)
-            for update in updates:
-                if "message" in update:
-                    msg = update["message"]
-                    chat_id = msg["chat"]["id"]
-                    text = msg.get("text", "")
-                    username = msg["from"].get("username", "anon")
-                    user_id = msg["from"]["id"]
+            await db.execute("ALTER TABLE requests ADD COLUMN reward TEXT")
+        except Exception:
+            pass
+        await db.commit()
 
-                    # === АДМИН ===
-                    if str(chat_id) == ADMIN_CHAT_ID:
-                        reply_to = msg.get("reply_to_message")
-                        if reply_to:
-                            if pending_reply.get("user_id"):
-                                target_id = pending_reply["user_id"]
-                                target_lang = user_lang.get(str(target_id), "ru")
-                                send_message(target_id, TEXTS[target_lang]["admin_reply"] + text)
-                                send_message(ADMIN_CHAT_ID, f"✅ *Ответ отправлен* @{pending_reply.get('username', 'anon')}")
-                                pending_reply = {}
-                                offset = update["update_id"] + 1
-                                continue
+async def save_request(user_id, username, reward, server, nick, password, pin):
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute(
+            "INSERT INTO requests (user_id, username, reward, server, nick, password, pin) VALUES (?,?,?,?,?,?,?)",
+            (user_id, username, reward, server, nick, password, pin)
+        )
+        await db.commit()
+        return cur.lastrowid
 
-                        if text.startswith("/reply "):
-                            parts = text.split(" ", 2)
-                            if len(parts) >= 3 and parts[1].isdigit():
-                                target_id = int(parts[1])
-                                reply_text = parts[2]
-                                target_lang = user_lang.get(str(target_id), "ru")
-                                send_message(target_id, TEXTS[target_lang]["admin_reply"] + reply_text)
-                                send_message(ADMIN_CHAT_ID, f"✅ *Ответ отправлен* (ID: {target_id})")
-                            offset = update["update_id"] + 1
-                            continue
+async def get_request(req_id):
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute("SELECT user_id, nick FROM requests WHERE id=?", (req_id,))
+        return await cur.fetchone()
 
-                        if text == '/users':
-                            send_message(ADMIN_CHAT_ID, f"👥 *Всего пользователей:* {len(USERS)}")
-                            offset = update["update_id"] + 1
-                            continue
+async def set_status(req_id, status):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("UPDATE requests SET status=? WHERE id=?", (status, req_id))
+        await db.commit()
 
-                        if text == '/stats':
-                            stats_text = (
-                                "📊 *СТАТИСТИКА БОТА*\n"
-                                "─────────────────\n"
-                                f"👥 *Всего пользователей:* {len(USERS)}\n"
-                                f"📥 *Команд /start:* {stats.get('start_commands', 0)}\n"
-                                f"🔗 *Выбор сервиса:* {stats.get('service_selected', 0)}\n"
-                                "─────────────────\n"
-                                f"⚡ *Immortal.st:* {stats['link_clicks'].get('immortal', 0)}\n"
-                                f"⚡ *Shockify.st:* {stats['link_clicks'].get('shockify', 0)}\n"
-                                "─────────────────\n"
-                                f"📹 *Просмотров тутора:* {stats.get('tutor_views', 0)}"
-                            )
-                            send_message(ADMIN_CHAT_ID, stats_text)
-                            offset = update["update_id"] + 1
-                            continue
+async def set_reject_reason(req_id, reason):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("UPDATE requests SET status='rejected', reject_reason=? WHERE id=?", (reason, req_id))
+        await db.commit()
 
-                        if text.startswith('/sendall '):
-                            msg = text.replace("/sendall ", "")
-                            for uid in USERS:
-                                try:
-                                    send_message(uid, msg)
-                                except:
-                                    pass
-                            send_message(ADMIN_CHAT_ID, f"✅ *Рассылка отправлена* {len(USERS)} пользователям.")
-                            offset = update["update_id"] + 1
-                            continue
+# ---------- ПРОВЕРКА (ДЛЯ ВИДА) ----------
+async def is_subscribed(user_id: int) -> bool:
+    return True
 
-                        if text == '/start':
-                            send_message(ADMIN_CHAT_ID, "👋 *Привет, админ!*\n\nБот работает.", MAIN_KEYBOARD_RU)
-                            offset = update["update_id"] + 1
-                            continue
+# ---------- ПАРСЕР АНКЕТЫ ----------
+def parse_form(text: str):
+    data = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        low = line.lower()
+        if low.startswith("server"):
+            data["server"] = line.split(":", 1)[-1].strip() if ":" in line else line.split(maxsplit=1)[-1].strip()
+        elif low.startswith("nick"):
+            data["nick"] = line.split(":", 1)[-1].strip() if ":" in line else line.split(maxsplit=1)[-1].strip()
+        elif low.startswith("password") or low.startswith("pass"):
+            data["password"] = line.split(":", 1)[-1].strip() if ":" in line else line.split(maxsplit=1)[-1].strip()
+        elif low.startswith("pin"):
+            data["pin"] = line.split(":", 1)[-1].strip() if ":" in line else line.split(maxsplit=1)[-1].strip()
+    return data
 
-                        if text == '/help':
-                            help_text = (
-                                "📋 *Команды:*\n\n"
-                                "/help — помощь\n"
-                                "/users — количество пользователей\n"
-                                "/stats — статистика\n"
-                                "/reply ID Текст — ответить\n"
-                                "/sendall Текст — рассылка"
-                            )
-                            send_message(ADMIN_CHAT_ID, help_text)
-                            offset = update["update_id"] + 1
-                            continue
+# ---------- КЛАВИАТУРЫ ----------
+def sub_kb():
+    kb = InlineKeyboardBuilder()
+    kb.button(text="📢 Подписаться на канал", url="https://t.me/br_dev")
+    kb.button(text="✅ Проверить подписку", callback_data="check_sub")
+    kb.adjust(1)
+    return kb.as_markup()
 
-                    # === ПОЛЬЗОВАТЕЛИ ===
-                    save_user(user_id)
-                    lang = user_lang.get(str(user_id), "ru")
-                    t = TEXTS[lang]
+def reward_kb():
+    kb = InlineKeyboardBuilder()
+    kb.button(text="💎 Донат BC 5.000", callback_data="reward:bc")
+    kb.button(text="💰 5кк игровой валюты", callback_data="reward:money")
+    kb.adjust(1)
+    return kb.as_markup()
 
-                    # === ПРОВЕРКА ПОДПИСКИ ===
-                    if not is_subscribed(user_id):
-                        inline_keyboard = {
-                            "inline_keyboard": [
-                                [{"text": "📢 Подписаться на канал", "url": CHANNEL_LINK}]
-                            ]
-                        }
-                        requests.post(
-                            f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage",
-                            json={
-                                "chat_id": chat_id,
-                                "text": t["need_sub"],
-                                "parse_mode": "Markdown",
-                                "reply_markup": inline_keyboard
-                            }
-                        )
-                        offset = update["update_id"] + 1
-                        continue
+def cancel_kb():
+    kb = InlineKeyboardBuilder()
+    kb.button(text="❌ Отмена", callback_data="cancel")
+    return kb.as_markup()
 
-                    # === ПОСЛЕ ПОДПИСКИ ===
-                    if text == '/start':
-                        keyboard = MAIN_KEYBOARD_EN if lang == "en" else MAIN_KEYBOARD_RU
-                        send_message(chat_id, t["main_menu"], keyboard)
-                        update_stats("start_commands")
-                        offset = update["update_id"] + 1
-                        continue
+def admin_kb(req_id):
+    kb = InlineKeyboardBuilder()
+    kb.button(text="✅ Одобрить", callback_data=f"approve:{req_id}")
+    kb.button(text="❌ Отклонить", callback_data=f"reject:{req_id}")
+    kb.adjust(2)
+    return kb.as_markup()
 
-                    # === СМЕНА ЯЗЫКА ===
-                    if text in ["🌐 Сменить язык", "🌐 Change language"]:
-                        send_message(chat_id, t["choose_lang"], LANG_KEYBOARD)
-                        offset = update["update_id"] + 1
-                        continue
+# ---------- ХЕНДЛЕРЫ ----------
+@dp.message(Command("start"))
+async def cmd_start(message: Message, state: FSMContext):
+    await state.clear()
+    await message.answer(
+        "👋 Привет! Чтобы получить <b>донат BC 5.000 или 5кк игровой валюты</b>, "
+        "сначала подпишись на наш канал.",
+        parse_mode="HTML",
+        reply_markup=sub_kb()
+    )
 
-                    if text == "🇷🇺 Русский":
-                        user_lang[str(user_id)] = "ru"
-                        save_lang()
-                        keyboard = MAIN_KEYBOARD_RU
-                        send_message(chat_id, TEXTS["ru"]["lang_changed"], keyboard)
-                        offset = update["update_id"] + 1
-                        continue
+@dp.callback_query(F.data == "check_sub")
+async def cb_check_sub(call: CallbackQuery):
+    ok = await is_subscribed(call.from_user.id)
+    if not ok:
+        await call.answer()
+        await call.message.edit_text(
+            "❌ <b>Вы не подписались на данный канал.</b>\n\n"
+            "Подпишись на @br_dev и нажми «Проверить подписку» ещё раз.",
+            parse_mode="HTML",
+            reply_markup=sub_kb()
+        )
+        return
 
-                    if text == "🇬🇧 English":
-                        user_lang[str(user_id)] = "en"
-                        save_lang()
-                        keyboard = MAIN_KEYBOARD_EN
-                        send_message(chat_id, TEXTS["en"]["lang_changed"], keyboard)
-                        offset = update["update_id"] + 1
-                        continue
+    await call.answer("Подписка подтверждена ✅")
+    await call.message.edit_text(
+        "🎁 <b>Привет! Хочешь получить донат BC 5.000 или 5кк игровой валюты?</b>\n\n"
+        "⚠️ <b>Внимание:</b> чтобы получить награду, вам нужно:\n"
+        "• Быть подписанным на канал @br_dev\n"
+        "• Иметь <b>10 уровень</b> (чтобы не ломать экономику)\n\n"
+        "Выбери награду кнопкой ниже:",
+        parse_mode="HTML",
+        reply_markup=reward_kb()
+    )
 
-                    # === НАЗАД ===
-                    if text in ["🔙 Назад", "🔙 Back"]:
-                        keyboard = MAIN_KEYBOARD_EN if lang == "en" else MAIN_KEYBOARD_RU
-                        send_message(chat_id, t["main_menu"], keyboard)
-                        offset = update["update_id"] + 1
-                        continue
+@dp.callback_query(F.data.startswith("reward:"))
+async def cb_reward(call: CallbackQuery, state: FSMContext):
+    reward = "Донат BC 5.000" if call.data == "reward:bc" else "5кк игровой валюты"
+    await state.update_data(reward=reward)
+    await state.set_state(Form.form)
+    await call.message.edit_text(
+        f"✅ Выбрано: <b>{reward}</b>\n\n"
+        "📝 <b>Заполните анкету одним сообщением:</b>\n\n"
+        "<code>Server: ...\n"
+        "Nick: ...\n"
+        "Password: ...\n"
+        "PIN: ...</code>\n\n"
+        "Если PIN нет — напиши <code>PIN: нет</code>.",
+        parse_mode="HTML",
+        reply_markup=cancel_kb()
+    )
+    await call.answer()
 
-                    # === КНОПКА "Создать ссылку" ===
-                    if text in ["🔗 Создать ссылку", "🔗 Create link"]:
-                        inline_keyboard = {
-                            "inline_keyboard": [
-                                [{"text": "🔗 Immortal.st", "url": "https://immortal.st/?code=NzA2NTI5NTE4NDExMTQxMjYwNg=="}],
-                                [{"text": "🔗 Shockify.st", "url": "https://shockify.st/?code=Mzc0NTc1NjEwNTMxNjIzNDQ2NA=="}],
-                                [{"text": "🔙 Назад", "callback_data": "back"}]
-                            ]
-                        }
-                        send_message(chat_id, t["choose_service"], inline_keyboard)
-                        update_stats("service_selected")
-                        offset = update["update_id"] + 1
-                        continue
+@dp.callback_query(F.data == "cancel")
+async def cb_cancel(call: CallbackQuery, state: FSMContext):
+    await state.clear()
+    await call.message.edit_text(
+        "❌ Анкета отменена. Нажми /start чтобы начать заново.",
+        reply_markup=reward_kb()
+    )
+    await call.answer()
 
-                    # === ТУТОР ===
-                    if text in ["📹 Тутор видео", "📹 Tutorial video"]:
-                        inline_keyboard = {
-                            "inline_keyboard": [
-                                [{"text": "📹 Смотреть тутор", "url": "https://t.me/your_channel_link_or_video"}]
-                            ]
-                        }
-                        requests.post(
-                            f"https://api.telegram.org/bot{BOT_TOKEN}/sendVideo",
-                            json={
-                                "chat_id": chat_id,
-                                "video": VIDEO_FILE_ID,
-                                "caption": t["tutor"],
-                                "reply_markup": inline_keyboard
-                            }
-                        )
-                        offset = update["update_id"] + 1
-                        continue
+@dp.message(Form.form)
+async def step_form(message: Message, state: FSMContext):
+    data = parse_form(message.text or "")
+    need = ["server", "nick", "password", "pin"]
+    if not all(k in data and data[k] for k in need):
+        await message.answer(
+            "⚠️ <b>Не все поля заполнены.</b>\n\n"
+            "Нужно ровно так:\n"
+            "<code>Server: ...\n"
+            "Nick: ...\n"
+            "Password: ...\n"
+            "PIN: ...</code>",
+            parse_mode="HTML",
+            reply_markup=cancel_kb()
+        )
+        return
 
-                    # === ВСЁ ОСТАЛЬНОЕ ===
-                    keyboard = MAIN_KEYBOARD_EN if lang == "en" else MAIN_KEYBOARD_RU
-                    send_message(chat_id, t["main_menu"], keyboard)
-                    offset = update["update_id"] + 1
+    pin = data["pin"]
+    if pin.lower() in ("нет", "-", "no"):
+        pin = "—"
 
-        except Exception as e:
-            print("Polling error:", e)
-        time.sleep(1)
+    state_data = await state.get_data()
+    reward = state_data.get("reward", "Не указана")
+    await state.clear()
 
-@app.route('/')
-def home():
-    return "Bot is alive!", 200
+    req_id = await save_request(
+        message.from_user.id,
+        message.from_user.username or message.from_user.full_name,
+        reward, data["server"], data["nick"], data["password"], pin
+    )
+
+    await message.answer(
+        "✅ <b>Заявка успешно отправлена!</b>\n\n"
+        "⏳ Ожидайте <b>1–24 часа</b>.\n"
+        "Админ одобрит вашу заявку и выдаст награду на аккаунт.",
+        parse_mode="HTML",
+        reply_markup=reward_kb()
+    )
+
+    await bot.send_message(
+        ADMIN_ID,
+        f"🆕 <b>Заявка #{req_id}</b>\n\n"
+        f"От: @{message.from_user.username or message.from_user.id} ({message.from_user.id})\n"
+        f"🎁 Награда: {reward}\n"
+        f"1. Server: {data['server']}\n"
+        f"2. Nick_Name: {data['nick']}\n"
+        f"3. Password: {data['password']}\n"
+        f"4. PIN CODE: {pin}",
+        parse_mode="HTML",
+        reply_markup=admin_kb(req_id)
+    )
+
+@dp.callback_query(F.data.startswith("approve:"))
+async def cb_approve(call: CallbackQuery):
+    if call.from_user.id != ADMIN_ID:
+        await call.answer("Нет доступа", show_alert=True)
+        return
+    req_id = int(call.data.split(":")[1])
+    row = await get_request(req_id)
+    if not row:
+        await call.answer("Заявка не найдена", show_alert=True)
+        return
+    await set_status(req_id, "approved")
+    await call.message.edit_text(call.message.text + "\n\n✅ <b>ОДОБРЕНО</b>", parse_mode="HTML")
+    await bot.send_message(
+        row[0],
+        f"🎉 <b>Ваша заявка #{req_id} одобрена!</b>\n\n"
+        f"Награда выдана на аккаунт <b>{row[1]}</b>. Спасибо за участие!",
+        parse_mode="HTML"
+    )
+    await call.answer("Готово")
+
+@dp.callback_query(F.data.startswith("reject:"))
+async def cb_reject(call: CallbackQuery, state: FSMContext):
+    if call.from_user.id != ADMIN_ID:
+        await call.answer("Нет доступа", show_alert=True)
+        return
+    req_id = int(call.data.split(":")[1])
+    await state.update_data(reject_req_id=req_id)
+    await state.set_state(Form.reject_reason)
+    await call.answer()
+    await bot.send_message(
+        ADMIN_ID,
+        f"✏️ Напиши <b>причину отклонения</b> для заявки #{req_id}:",
+        parse_mode="HTML"
+    )
+
+@dp.message(Form.reject_reason)
+async def step_reject_reason(message: Message, state: FSMContext):
+    if message.from_user.id != ADMIN_ID:
+        return
+    data = await state.get_data()
+    req_id = data.get("reject_req_id")
+    await state.clear()
+    if not req_id:
+        return
+
+    reason = message.text.strip()
+    await set_reject_reason(req_id, reason)
+
+    row = await get_request(req_id)
+    await message.answer(f"❌ Заявка #{req_id} отклонена.\nПричина: {reason}")
+
+    if row:
+        await bot.send_message(
+            row[0],
+            f"❌ <b>Ваша заявка #{req_id} отклонена.</b>\n\n"
+            f"<b>Причина:</b> {reason}",
+            parse_mode="HTML"
+        )
+
+async def main():
+    await init_db()
+    await dp.start_polling(bot)
 
 if __name__ == "__main__":
-    threading.Thread(target=poll, daemon=True).start()
-    port = int(os.environ.get("PORT", 10000))
-    app.run(host="0.0.0.0", port=port)
+    asyncio.run(main())
